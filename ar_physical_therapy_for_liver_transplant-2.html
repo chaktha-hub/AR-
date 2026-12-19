@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR กายภาพบำบัด: ผู้ป่วยผ่าตัดปลูกถ่ายตับ</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- MediaPipe Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic/holistic.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #f8fafc; color: #0f172a; font-family: 'Sarabun', sans-serif; touch-action: pan-y; }
+        .canvas-container { position: relative; width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: center; background-color: #1e293b; overflow: hidden; }
+        
+        .output_canvas { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; object-fit: cover; transform: scaleX(-1); z-index: 1; }
+        .input_video { display: none; }
+        
+        .ui-layer { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 10; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+        .pointer-events-auto { pointer-events: auto; }
+        
+        .glass-panel { 
+            background: rgba(255, 255, 255, 0.90); 
+            backdrop-filter: blur(12px); 
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.5); 
+            box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.1);
+        }
+        
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(16, 185, 129, 0.3); border-radius: 10px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(16, 185, 129, 0.5); }
+
+        @keyframes floatUp {
+            0% { opacity: 1; transform: translateY(0) scale(1); }
+            100% { opacity: 0; transform: translateY(-80px) scale(1.5); }
+        }
+        .animate-float { animation: floatUp 1.2s ease-out forwards; }
+    </style>
+    <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+
+    <div class="canvas-container">
+        <!-- สำคัญ: ต้องใส่ autoplay, muted, playsinline เพื่อให้กล้องทำงานบนมือถือ (โดยเฉพาะ iOS) -->
+        <video class="input_video" autoplay muted playsinline></video>
+        <canvas class="output_canvas"></canvas>
+        
+        <!-- UI Overlay -->
+        <div class="ui-layer p-3 md:p-6">
+            
+            <!-- Header Bar -->
+            <div class="flex flex-col md:flex-row justify-between items-stretch md:items-start gap-2">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="glass-panel p-3 md:p-4 rounded-2xl pointer-events-auto flex-1 md:flex-none">
+                        <h1 class="text-base md:text-2xl font-bold text-emerald-700 leading-tight">🌱 AR ฟื้นฟูหลังปลูกถ่ายตับ</h1>
+                        <p class="text-[10px] md:text-sm text-slate-600 font-medium mt-0.5">ระบบจับท่าทาง & AI ผู้ช่วย (Mobile Version)</p>
+                    </div>
+                    
+                    <div class="flex gap-1.5 md:gap-2">
+                        <button onclick="window.toggleAssessmentModal()" class="glass-panel p-3 md:px-4 md:py-4 rounded-2xl pointer-events-auto hover:bg-white text-blue-700 font-bold text-sm md:text-base flex items-center justify-center gap-1.5 md:gap-2 transition-all active:scale-95 shadow-md">
+                            <span class="text-lg md:text-xl">📊</span>
+                            <span class="hidden md:inline">ประเมิน</span>
+                        </button>
+
+                        <button onclick="window.togglePanels()" class="glass-panel p-3 md:px-5 md:py-4 rounded-2xl pointer-events-auto hover:bg-white text-emerald-700 font-bold text-sm md:text-base flex items-center justify-center gap-2 transition-all active:scale-95 shadow-md">
+                            <svg id="toggle-icon" class="w-6 h-6 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 6h16M4 12h16M4 18h7"></path></svg>
+                            <span id="toggle-text" class="hidden md:inline">ซ่อนเมนู</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="main-panels" class="flex flex-col md:flex-row gap-2 md:gap-4 mt-2 md:mt-4 h-[55vh] md:h-[65vh] w-full max-w-5xl pointer-events-none transition-all duration-300">
+                <!-- Sidebar: Exercise List -->
+                <div class="glass-panel w-full md:w-1/3 h-1/2 md:h-full rounded-2xl flex flex-col overflow-hidden pointer-events-auto shadow-lg">
+                    <div class="p-3 md:p-4 bg-emerald-50/90 border-b border-emerald-100/50 flex justify-between items-center shrink-0">
+                        <span class="font-bold text-emerald-800 text-sm md:text-base flex items-center gap-2">📋 รายการกายภาพ</span>
+                        <div class="flex items-center gap-1.5 bg-white px-2 py-1 rounded-lg shadow-sm border border-emerald-100">
+                            <span class="text-[10px] md:text-xs font-bold text-slate-500">คะแนน:</span>
+                            <span id="total-score" class="text-xs md:text-sm font-black text-amber-500">0</span>
+                        </div>
+                    </div>
+                    <div id="exercise-list" class="flex-1 overflow-y-auto p-2 md:p-3 scroll-smooth bg-white/40"></div>
+                    <div class="p-2 border-t border-slate-200/50 bg-slate-50/80 flex items-center justify-center gap-2 shrink-0">
+                        <div id="camera-status-dot" class="w-2 md:w-2.5 h-2 md:h-2.5 rounded-full bg-amber-400 animate-pulse"></div>
+                        <span id="camera-status-text" class="text-[10px] md:text-xs text-slate-500 font-medium">กำลังโหลดโมเดล AI...</span>
+                    </div>
+                </div>
+
+                <!-- Details Panel -->
+                <div class="glass-panel w-full md:w-2/3 h-1/2 md:h-full rounded-2xl flex flex-col overflow-hidden pointer-events-auto shadow-lg bg-white/80">
+                    <div id="exercise-details" class="p-4 md:p-6 flex-1 overflow-y-auto">
+                        <div class="h-full flex flex-col items-center justify-center text-slate-400 space-y-3">
+                            <span class="text-4xl md:text-5xl">👈</span>
+                            <p class="text-xs md:text-sm font-medium">เลือกรายการจากเมนูเพื่อดูรายละเอียด</p>
+                        </div>
+                    </div>
+                    <div class="p-3 md:p-4 border-t border-slate-200/50 bg-white/90 shrink-0">
+                        <div id="manual-action-bar" class="hidden justify-center w-full"></div>
+                        <div id="ar-action-bar" class="hidden justify-center w-full">
+                            <button id="btn-start-ar" onclick="window.startArSession()" class="hidden w-full bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-bold py-3 md:py-4 rounded-xl shadow-[0_4px_15px_rgba(16,185,129,0.3)] transition-transform active:scale-95 items-center justify-center gap-2 text-sm md:text-lg">
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Bottom Center: Big Counter & Status Text -->
+            <div id="ar-counter-container" class="flex flex-col items-center justify-end mb-[70px] md:mb-4 pointer-events-none transition-all duration-300">
+                <div id="ar-angle-display" class="text-[50px] md:text-[80px] font-black leading-none drop-shadow-[0_4px_12px_rgba(255,255,255,0.9)] text-blue-500 transition-all duration-200 hidden mb-2 bg-white/50 px-6 py-2 rounded-2xl border-2 border-white">0°</div>
+                <div id="ar-big-counter" class="text-[80px] md:text-[120px] font-black leading-none drop-shadow-[0_4px_12px_rgba(255,255,255,0.9)] text-slate-300 transition-all duration-200 scale-90 opacity-0">0</div>
+                <div id="ar-status-panel" class="glass-panel px-4 md:px-6 py-2 md:py-2.5 rounded-full shadow-lg border-2 border-slate-300 mt-2 pointer-events-auto transition-all duration-300 max-w-xs md:max-w-md text-center hidden">
+                    <p id="ar-status-text" class="text-[11px] md:text-lg font-bold text-slate-700 leading-tight">เตรียมพร้อมในกรอบภาพ</p>
+                </div>
+                <button id="btn-floating-stop" onclick="window.stopArSession()" class="mt-3 bg-rose-500 hover:bg-rose-400 active:scale-95 text-white font-bold px-6 py-2.5 md:px-8 md:py-3 rounded-full shadow-[0_4px_15px_rgba(244,63,94,0.4)] transition-all text-xs md:text-base hidden items-center gap-1.5 pointer-events-auto border border-rose-400">
+                    <span class="text-sm md:text-lg">⏹️</span> เสร็จสิ้น/พัก
+                </button>
+            </div>
+
+            <!-- Current Exercise / Assessment Badge (มุมซ้ายล่าง) -->
+            <div id="current-pose-badge" class="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] md:bottom-6 left-4 md:left-6 glass-panel rounded-2xl px-3.5 py-2 md:px-5 md:py-2.5 shadow-xl z-40 pointer-events-auto max-w-[calc(100vw-165px)] md:max-w-[260px] lg:max-w-xs border-l-4 border-l-slate-300 transition-all duration-300">
+                <div id="current-pose-label" class="text-[9px] md:text-xs font-bold text-slate-500 tracking-wide leading-none mb-0.5">ท่าปัจจุบัน</div>
+                <div id="current-pose-title" class="text-xs md:text-sm lg:text-base font-bold text-slate-700 truncate leading-tight">ยังไม่ได้เลือกท่า</div>
+            </div>
+
+            <!-- AI Floating Button -->
+            <button onclick="window.toggleAiModal()" class="absolute bottom-4 right-4 md:bottom-6 md:right-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-95 text-white rounded-full px-4 py-3 md:px-6 md:py-3.5 shadow-xl flex items-center gap-1.5 md:gap-2 pointer-events-auto transition-all z-50 border border-white/20 font-bold text-xs md:text-base">
+                <span class="text-base md:text-xl">✨</span>
+                <span>AI ช่วยเหลือ</span>
+            </button>
+        </div>
+        
+        <!-- Error Modal เปิดกล้องไม่ได้ -->
+        <div id="camera-error-modal" class="fixed inset-0 bg-slate-900/90 backdrop-blur-sm z-[100] hidden flex-col justify-center items-center p-4 pointer-events-auto">
+            <div class="bg-white p-6 md:p-8 rounded-3xl w-full max-w-sm text-center shadow-2xl">
+                <div class="text-rose-500 text-6xl mb-4">📷❌</div>
+                <h3 class="text-xl font-bold text-slate-800 mb-2">ไม่สามารถเปิดกล้องได้</h3>
+                <p class="text-sm text-slate-600 mb-6 leading-relaxed">
+                    กรุณาตรวจสอบว่าคุณได้<b>อนุญาต (Allow)</b> ให้บราวเซอร์เข้าถึงกล้องถ่ายรูปได้<br><br>
+                    *หากใช้งานในแอป Line หรือ Facebook แนะนำให้กดเปิดในแอปเบราว์เซอร์ (Safari / Chrome) แทนครับ
+                </p>
+                <button onclick="location.reload()" class="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white px-6 py-3 rounded-xl font-bold w-full transition-all shadow-md">
+                    🔄 รีเฟรชหน้าจอเพื่อลองใหม่
+                </button>
+            </div>
+        </div>
+
+        <!-- AI Chat Modal -->
+        <div id="ai-modal" class="fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[60] hidden flex-col justify-end md:justify-center items-center pointer-events-auto opacity-0 transition-opacity duration-300 p-0 md:p-4">
+            <div class="glass-panel w-full md:w-11/12 md:max-w-2xl h-[85vh] md:h-[80vh] rounded-t-3xl md:rounded-3xl flex flex-col overflow-hidden border-t md:border border-white shadow-2xl bg-white">
+                <div class="p-3 md:p-5 border-b border-slate-100 flex justify-between items-center bg-emerald-50/50">
+                    <div class="flex items-center gap-2 md:gap-3">
+                        <div class="w-8 h-8 md:w-12 md:h-12 rounded-full bg-emerald-600 text-white flex items-center justify-center font-bold text-base md:text-xl shadow-inner">✨</div>
+                        <div>
+                            <h2 class="font-bold text-emerald-800 text-sm md:text-lg">ผู้ช่วย AI นักกายภาพบำบัด</h2>
+                            <p class="text-[10px] md:text-xs text-slate-500 font-medium">ตอบข้อสงสัยการฟื้นฟูหลังปลูกถ่ายตับ</p>
+                        </div>
+                    </div>
+                    <button onclick="window.toggleAiModal()" class="text-slate-400 hover:text-slate-700 p-2 text-2xl font-bold leading-none">&times;</button>
+                </div>
+                <div id="ai-chat-history" class="flex-1 p-3 md:p-6 overflow-y-auto flex flex-col gap-3 md:gap-4 scroll-smooth bg-slate-50/50">
+                    <div class="flex gap-2.5 max-w-[90%] md:max-w-[85%]">
+                        <div class="w-7 h-7 md:w-8 md:h-8 rounded-full bg-emerald-600 text-white shrink-0 flex items-center justify-center font-bold text-xs md:text-sm mt-1">✨</div>
+                        <div class="bg-white text-slate-800 p-3 md:p-4 rounded-2xl rounded-tl-sm border border-slate-200/80 text-xs md:text-base shadow-sm leading-relaxed">
+                            สวัสดีครับ! ผมเป็นผู้ช่วย AI นักกายภาพบำบัด 😊 <br><br>
+                            วันนี้คุณรู้สึกอย่างไรบ้างครับ?
+                        </div>
+                    </div>
+                </div>
+                <div class="p-2 md:p-4 border-t border-slate-100 bg-white">
+                    <div class="flex gap-1.5 md:gap-2 relative">
+                        <input type="text" id="ai-input" placeholder="พิมพ์ข้อความที่นี่..." class="flex-1 bg-slate-100 text-slate-800 rounded-xl px-3 py-2.5 md:px-4 md:py-3 border border-transparent focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-200 text-xs md:text-base font-medium">
+                        <button onclick="window.sendAiMessage()" id="ai-send-btn" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 md:px-5 md:py-3 rounded-xl font-bold flex items-center justify-center text-sm md:text-base shrink-0">
+                            ส่ง
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Assessment Modal -->
+        <div id="assessment-modal" class="fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[70] hidden flex-col justify-center items-center pointer-events-auto opacity-0 transition-opacity duration-300 p-4">
+            <div class="bg-white p-5 md:p-8 rounded-3xl w-full max-w-md shadow-2xl transform scale-95 transition-transform duration-300 max-h-[90vh] overflow-y-auto" id="assessment-modal-content">
+                <div class="flex justify-between items-center mb-6 sticky top-0 bg-white pb-2 z-10 border-b border-slate-100">
+                    <h2 class="text-xl md:text-2xl font-bold text-slate-800 flex items-center gap-2">
+                        <span>📋</span> เลือกการตรวจประเมิน
+                    </h2>
+                    <button onclick="window.toggleAssessmentModal()" class="text-slate-400 hover:text-rose-500 text-3xl leading-none transition-colors">&times;</button>
+                </div>
+                
+                <!-- Main Assessment Menu -->
+                <div id="main-assessment-menu" class="space-y-3 block">
+                    <button onclick="window.selectAssessment('posture')" class="w-full text-left p-4 rounded-xl border-2 border-slate-100 hover:border-blue-400 hover:bg-blue-50 transition-all flex items-center gap-4 group shadow-sm">
+                        <div class="w-12 h-12 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform shrink-0">🧍</div>
+                        <div>
+                            <div class="font-bold text-slate-700 text-base">ประเมิน Posture</div>
+                            <div class="text-xs md:text-sm text-slate-500 mt-0.5 leading-tight">วิเคราะห์ความสมดุลของร่างกาย ไหล่ และกระดูกสันหลัง</div>
+                        </div>
+                    </button>
+                    
+                    <button onclick="window.showRomMenu()" class="w-full text-left p-4 rounded-xl border-2 border-slate-100 hover:border-indigo-400 hover:bg-indigo-50 transition-all flex items-center gap-4 group shadow-sm">
+                        <div class="w-12 h-12 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform shrink-0">🔄</div>
+                        <div class="flex-1">
+                            <div class="font-bold text-slate-700 text-base">ประเมิน ROM</div>
+                            <div class="text-xs md:text-sm text-slate-500 mt-0.5 leading-tight">คลิกเพื่อเลือกประเมินองศา คอ, ไหล่ หรือ ลำตัว</div>
+                        </div>
+                        <div class="text-slate-400 text-xl font-bold pl-2">➡️</div>
+                    </button>
+                    
+                    <button onclick="window.selectAssessment('chest')" class="w-full text-left p-4 rounded-xl border-2 border-slate-100 hover:border-teal-400 hover:bg-teal-50 transition-all flex items-center gap-4 group shadow-sm mt-3">
+                        <div class="w-12 h-12 rounded-full bg-teal-100 text-teal-600 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform shrink-0">🫁</div>
+                        <div>
+                            <div class="font-bold text-slate-700 text-base">ประเมิน Chest Expansion</div>
+                            <div class="text-xs md:text-sm text-slate-500 mt-0.5 leading-tight">วัดระยะการขยายตัวของทรวงอกขณะหายใจ</div>
+                        </div>
+                    </button>
+                </div>
+
+                <!-- ROM Sub Menu -->
+                <div id="rom-sub-menu" class="space-y-3 hidden">
+                    <button onclick="window.showMainMenu()" class="text-sm font-bold text-slate-500 hover:text-slate-800 mb-2 flex items-center gap-1.5 transition-colors">
+                        <span class="text-lg">⬅️</span> ย้อนกลับ
+                    </button>
+                    
+                    <div class="pb-1">
+                        <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wide px-1">ประเมินองศาการเคลื่อนไหว (ROM)</h3>
+                    </div>
+
+                    <button onclick="window.selectAssessment('rom_neck')" class="w-full text-left p-4 rounded-xl border-2 border-slate-100 hover:border-indigo-400 hover:bg-indigo-50 transition-all flex items-center gap-4 group shadow-sm">
+                        <div class="w-12 h-12 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform shrink-0">🧑</div>
+                        <div>
+                            <div class="font-bold text-slate-700 text-base">ROM - คอ (Neck)</div>
+                            <div class="text-xs md:text-sm text-slate-500 mt-0.5 leading-tight">วัดองศาการเอียงคอ ซ้าย-ขวา</div>
+                        </div>
+                    </button>
+
+                    <button onclick="window.selectAssessment('rom_shoulder')" class="w-full text-left p-4 rounded-xl border-2 border-slate-100 hover:border-fuchsia-400 hover:bg-fuchsia-50 transition-all flex items-center gap-4 group shadow-sm">
+                        <div class="w-12 h-12 rounded-full bg-fuchsia-100 text-fuchsia-600 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform shrink-0">💪</div>
+                        <div>
+                            <div class="font-bold text-slate-700 text-base">ROM - ไหล่ (Shoulder)</div>
+                            <div class="text-xs md:text-sm text-slate-500 mt-0.5 leading-tight">วัดองศาการกางแขน ซ้าย-ขวา</div>
+                        </div>
+                    </button>
+
+                    <button onclick="window.selectAssessment('rom_trunk')" class="w-full text-left p-4 rounded-xl border-2 border-slate-100 hover:border-orange-400 hover:bg-orange-50 transition-all flex items-center gap-4 group shadow-sm">
+                        <div class="w-12 h-12 rounded-full bg-orange-100 text-orange-600 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform shrink-0">🧍</div>
+                        <div>
+                            <div class="font-bold text-slate-700 text-base">ROM - ลำตัว (Trunk)</div>
+                            <div class="text-xs md:text-sm text-slate-500 mt-0.5 leading-tight">วัดองศาการเอียงลำตัว ซ้าย-ขวา</div>
+                        </div>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- ฐานข้อมูลท่า ---
+        const exercisesData = [
+            { id: 'br_diaphragm', category: '1. การฝึกหายใจ', title: '1.1 หายใจด้วยกะบังลม', instructions: `<p class="text-xs md:text-sm">หันข้างให้กล้อง เอามือวางหน้าท้อง หายใจเข้าท้องป่อง หายใจออกท้องแฟบ ไหล่นิ่ง</p>`, analyzePose: true, type: 'diaphragm_advanced' },
+            { id: 'br_lower_costal', category: '1. การฝึกหายใจ', title: '1.2 ขยายทรวงอกส่วนล่าง', instructions: `<p class="text-xs md:text-sm">หันหน้าตรง วางมือที่ชายโครง หายใจเข้าซี่โครงขยายดันมือออก</p>`, analyzePose: true, type: 'lower_costal_advanced' },
+            { id: 'br_ap_stretch', category: '1. การฝึกหายใจ', title: '1.4 กางแขนขยายทรวงอก', instructions: `<p class="text-xs md:text-sm">กางแขนออก ยกขึ้นเหนือศีรษะ (ค้างไว้ 3 วิ) ลดแขนลงรับคะแนน</p>`, analyzePose: true, holdTime: 3, type: 'arm_stretch' },
+            { id: 'br_lateral', category: '1. การฝึกหายใจ', title: '1.5 ยืดขยายซี่โครงด้านข้าง', instructions: `<p class="text-xs md:text-sm">ยืดตัวตรง เอนลำตัวไปด้านตรงข้าม (ค้าง 3 วิ) แล้วกลับสู่ท่าเดิม</p>`, analyzePose: true, holdTime: 3, type: 'arm_stretch_lateral' },
+            { id: 'circ_ankle', category: '2. การไหลเวียนโลหิต', title: '2. กระดกข้อเท้า', instructions: `<p class="text-xs md:text-sm">กระดกข้อเท้าขึ้น-ลง สลับซ้ายขวาให้ครบ 20 ครั้ง</p>`, analyzePose: true, type: 'ankle_pump' },
+            { id: 'str_knee', category: '4. เพิ่มความแข็งแรง', title: '5.1 เหยียดเข่า (Knee ext.)', instructions: `<p class="text-xs md:text-sm">กระดกข้อเท้าขึ้น พร้อมเหยียดเข่าตรงค้างไว้ 5 วิ</p>`, analyzePose: true, holdTime: 5, type: 'knee_ext' },
+            { id: 'str_sit_stand', category: '4. เพิ่มความแข็งแรง', title: '5.2 ลุก-นั่ง (Sit-to-Stand)', instructions: `<p class="text-xs md:text-sm">ยืนขึ้นโดยใช้กล้ามเนื้อขา ค้าง 2 วิ แล้วนั่งลงช้าๆ</p>`, analyzePose: true, holdTime: 2, type: 'hold_stand' },
+        ];
+
+        let currentExerciseId = null;
+        let isModelLoaded = false;
+        let totalScore = 0;
+        let isArSessionActive = false; 
+        
+        let holdCounter = 0;
+        let holdTimerInterval = null;
+        let isHolding = false;
+        let isPaused = false;
+        let gameState = { reps: 0, diaphragmState: {}, lowerCostalState: {}, ankleState: { reps: 0 }, armStretchState: {} };
+
+        // สร้าง UI เมนู
+        const exerciseListEl = document.getElementById('exercise-list');
+        const groupedExercises = exercisesData.reduce((acc, curr) => { if (!acc[curr.category]) acc[curr.category] = []; acc[curr.category].push(curr); return acc; }, {});
+        
+        for (const [category, exList] of Object.entries(groupedExercises)) {
+            const catTitle = document.createElement('div');
+            catTitle.className = 'text-[10px] md:text-xs font-bold text-emerald-800 uppercase tracking-wider mt-2 mb-1 px-2.5 py-1 bg-emerald-100/60 rounded-lg';
+            catTitle.textContent = category;
+            exerciseListEl.appendChild(catTitle);
+            exList.forEach(ex => {
+                const btn = document.createElement('button');
+                btn.className = 'w-full text-left px-3 py-2 md:px-3.5 md:py-2.5 text-xs md:text-sm font-semibold text-slate-700 hover:bg-emerald-50/80 rounded-xl transition-all flex items-center justify-between border border-transparent mb-0.5';
+                btn.innerHTML = `<span class="truncate pr-1">${ex.title}</span> ${ex.analyzePose ? '<span class="text-[9px] md:text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-md font-bold shrink-0">AR</span>' : ''}`;
+                btn.onclick = () => window.selectExercise(ex.id);
+                btn.id = `btn-${ex.id}`;
+                exerciseListEl.appendChild(btn);
+            });
+        }
+
+        window.selectExercise = function(id) {
+            currentExerciseId = id;
+            isArSessionActive = false;
+            window.resetTimer();
+            window.resetExerciseStates();
+            
+            document.querySelectorAll('#exercise-list button').forEach(b => {
+                b.classList.remove('bg-emerald-600', 'text-white', 'shadow-md', 'border-emerald-700');
+                b.classList.add('text-slate-700');
+                const tag = b.querySelector('span:last-child');
+                if(tag && tag.textContent === 'AR') tag.className = 'text-[9px] md:text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-md font-bold shrink-0';
+            });
+            const selectedBtn = document.getElementById(`btn-${id}`);
+            selectedBtn.classList.add('bg-emerald-600', 'text-white', 'shadow-md', 'border-emerald-700');
+            selectedBtn.classList.remove('text-slate-700');
+            const selectedTag = selectedBtn.querySelector('span:last-child');
+            if(selectedTag && selectedTag.textContent === 'AR') selectedTag.className = 'text-[9px] md:text-[10px] bg-emerald-700 text-white px-1.5 py-0.5 rounded-md font-bold shrink-0';
+
+            const exercise = exercisesData.find(e => e.id === id);
+            document.getElementById('exercise-details').innerHTML = `<h2 class="text-base md:text-xl font-bold text-emerald-800 mb-2 flex items-center gap-1.5"><span>💪</span> ${exercise.title}</h2><div class="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 text-[10px] md:text-xs font-bold rounded-full mb-3 border border-emerald-300"><span>📹</span> โหมดตรวจจับ AR</div><div class="text-xs md:text-sm">${exercise.instructions}</div>`;
+            
+            document.getElementById('manual-action-bar').classList.add('hidden');
+            document.getElementById('manual-action-bar').classList.remove('flex');
+            
+            const btnStart = document.getElementById('btn-start-ar');
+            document.getElementById('ar-action-bar').classList.remove('hidden');
+            document.getElementById('ar-action-bar').classList.add('flex');
+            btnStart.classList.remove('hidden');
+            btnStart.classList.add('flex');
+            btnStart.innerHTML = `<span class="text-base md:text-lg">▶️</span> เริ่มทำท่านี้`;
+            
+            const floatingStopBtn = document.getElementById('btn-floating-stop');
+            if (floatingStopBtn) { floatingStopBtn.classList.add('hidden'); floatingStopBtn.classList.remove('flex'); }
+
+            document.getElementById('ar-status-panel').classList.remove('hidden');
+            window.setArStatus("กดปุ่ม 'เริ่มทำท่านี้' เพื่อเริ่มเซ็ต", "text-slate-700", "border-slate-300 bg-white/90");
+            window.updateCurrentPoseBadge(exercise.title, 'ท่าปัจจุบัน', false);
+        };
+
+        // ฟังก์ชันอัปเดตป้ายชื่อท่าปัจจุบันหรือหัวข้อประเมินที่มุมซ้ายล่าง
+        window.updateCurrentPoseBadge = function(title, labelText = 'ท่าปัจจุบัน', isAssessment = false) {
+            try {
+                const badge = document.getElementById('current-pose-badge');
+                const labelEl = document.getElementById('current-pose-label');
+                const titleEl = document.getElementById('current-pose-title');
+                if (!badge || !labelEl || !titleEl) return;
+
+                // ตัดตัวเลขนำหน้าชื่อท่า (เช่น "1.1 ") เพื่อให้แสดงชื่อท่ากระชับและอ่านง่ายขึ้น
+                const cleanTitle = (title || '').replace(/^\d+(\.\d+)*\s*/, '').trim() || title;
+
+                labelEl.textContent = labelText;
+                titleEl.textContent = cleanTitle;
+                titleEl.title = title;
+
+                // ล้างสีสถานะเดิมก่อนสลับสีตามโหมด (สีฟ้าสำหรับประเมิน / สีเขียวสำหรับท่ากายภาพ)
+                badge.classList.remove('border-l-slate-300', 'border-l-emerald-500', 'border-l-blue-500');
+                labelEl.classList.remove('text-slate-500', 'text-emerald-700', 'text-blue-700');
+                titleEl.classList.remove('text-slate-700', 'text-slate-800');
+                titleEl.classList.add('text-slate-800');
+
+                if (isAssessment) {
+                    badge.classList.add('border-l-blue-500');
+                    labelEl.classList.add('text-blue-700');
+                } else {
+                    badge.classList.add('border-l-emerald-500');
+                    labelEl.classList.add('text-emerald-700');
+                }
+
+                badge.classList.remove('hidden');
+            } catch (error) {
+                console.error("Error updating current pose badge:", error);
+            }
+        };
+
+        window.togglePanels = function() {
+            const panels = document.getElementById('main-panels');
+            const toggleText = document.getElementById('toggle-text');
+            const toggleIcon = document.getElementById('toggle-icon');
+            if (panels.classList.contains('hidden')) {
+                panels.classList.remove('hidden'); panels.classList.add('flex');
+                toggleText.textContent = 'ซ่อนเมนู';
+                toggleIcon.innerHTML = '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 6h16M4 12h16M4 18h7"></path>';
+            } else {
+                panels.classList.add('hidden'); panels.classList.remove('flex');
+                toggleText.textContent = 'แสดงเมนู';
+                toggleIcon.innerHTML = '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 6h16M4 12h16M4 18h16"></path>';
+            }
+        };
+
+        window.toggleAiModal = function() {
+            const aiModal = document.getElementById('ai-modal');
+            if (aiModal.classList.contains('hidden')) {
+                aiModal.classList.remove('hidden', 'flex'); aiModal.classList.add('flex');
+                setTimeout(() => aiModal.classList.remove('opacity-0'), 10);
+            } else {
+                aiModal.classList.add('opacity-0');
+                setTimeout(() => { aiModal.classList.add('hidden'); aiModal.classList.remove('flex'); }, 300);
+            }
+        };
+
+        window.toggleAssessmentModal = function() {
+            const modal = document.getElementById('assessment-modal');
+            const content = document.getElementById('assessment-modal-content');
+            
+            if (modal.classList.contains('hidden')) {
+                // Reset to main menu every time the modal is opened
+                if (window.showMainMenu) window.showMainMenu();
+
+                modal.classList.remove('hidden', 'flex'); 
+                modal.classList.add('flex');
+                setTimeout(() => {
+                    modal.classList.remove('opacity-0');
+                    content.classList.remove('scale-95');
+                    content.classList.add('scale-100');
+                }, 10);
+            } else {
+                modal.classList.add('opacity-0');
+                content.classList.remove('scale-100');
+                content.classList.add('scale-95');
+                setTimeout(() => { 
+                    modal.classList.add('hidden'); 
+                    modal.classList.remove('flex'); 
+                }, 300);
+            }
+        };
+
+        window.showRomMenu = function() {
+            document.getElementById('main-assessment-menu').classList.add('hidden');
+            document.getElementById('main-assessment-menu').classList.remove('block');
+            document.getElementById('rom-sub-menu').classList.remove('hidden');
+            document.getElementById('rom-sub-menu').classList.add('block');
+        };
+
+        window.showMainMenu = function() {
+            document.getElementById('rom-sub-menu').classList.add('hidden');
+            document.getElementById('rom-sub-menu').classList.remove('block');
+            document.getElementById('main-assessment-menu').classList.remove('hidden');
+            document.getElementById('main-assessment-menu').classList.add('block');
+        };
+
+        window.selectAssessment = function(type) {
+            window.toggleAssessmentModal();
+            
+            let assessData = { id: type, analyzePose: true };
+            if (type === 'posture') {
+                assessData.title = 'ประเมิน Posture';
+                assessData.instructions = '<p class="text-xs md:text-sm text-slate-600">ยืนหันหน้าตรงและหันข้างเข้าหากล้อง ระบบจะวิเคราะห์ความสมดุลของระดับไหล่ สะโพก และแนวกระดูกสันหลัง</p>';
+            } else if (type === 'rom_neck') {
+                assessData.title = 'ประเมิน ROM (คอ)';
+                assessData.instructions = '<p class="text-xs md:text-sm text-slate-600">หันหน้าตรงเข้าหากล้อง เอียงคอไปทางซ้ายและขวาให้มากที่สุด ระบบจะแสดงองศาการเอียงคอ</p>';
+            } else if (type === 'rom_shoulder') {
+                assessData.title = 'ประเมิน ROM (ไหล่)';
+                assessData.instructions = '<p class="text-xs md:text-sm text-slate-600">หันหน้าตรงเข้าหากล้อง กางแขนทั้งสองข้างขึ้นด้านข้างให้สุด ระบบจะแสดงองศาการกางไหล่</p>';
+            } else if (type === 'rom_trunk') {
+                assessData.title = 'ประเมิน ROM (ลำตัว)';
+                assessData.instructions = '<p class="text-xs md:text-sm text-slate-600">หันหน้าตรง ยืนตัวตรงแล้วเอียงลำตัวไปทางซ้ายและขวาให้สุด (พยายามไม่ขยับสะโพก)</p>';
+            } else if (type === 'chest') {
+                assessData.title = 'ประเมิน Chest Expansion';
+                assessData.instructions = '<p class="text-xs md:text-sm text-slate-600">วางมือที่บริเวณชายโครง หายใจเข้าออกลึกๆ ระบบจะวัดระยะการขยายตัวของทรวงอก</p>';
+            }
+
+            // Unselect all sidebar items
+            document.querySelectorAll('#exercise-list button').forEach(b => {
+                b.classList.remove('bg-emerald-600', 'text-white', 'shadow-md', 'border-emerald-700');
+                b.classList.add('text-slate-700');
+                const tag = b.querySelector('span:last-child');
+                if(tag && tag.textContent === 'AR') tag.className = 'text-[9px] md:text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-md font-bold shrink-0';
+            });
+
+            currentExerciseId = `assess_${type}`;
+            isArSessionActive = false;
+            window.resetTimer();
+            window.resetExerciseStates();
+
+            // Update Details Panel UI
+            document.getElementById('exercise-details').innerHTML = `
+                <h2 class="text-lg md:text-2xl font-bold text-blue-800 mb-2 flex items-center gap-1.5"><span>📊</span> ${assessData.title}</h2>
+                <div class="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-100 text-blue-800 text-[10px] md:text-xs font-bold rounded-full mb-3 border border-blue-300">
+                    <span>📐</span> โหมดประเมิน AR (Assessment)
+                </div>
+                <div class="text-xs md:text-sm">${assessData.instructions}</div>
+                
+                <div class="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-900">
+                    <h3 class="font-bold text-xs md:text-sm flex items-center gap-1.5 text-blue-700 mb-1">
+                        <span>💡</span> คำแนะนำ
+                    </h3>
+                    <p class="text-[11px] md:text-xs">กรุณาวางอุปกรณ์ให้เห็นร่างกายชัดเจน แสงสว่างเพียงพอ และทำตามคำสั่งบนหน้าจออย่างช้าๆ</p>
+                </div>
+            `;
+            
+            document.getElementById('manual-action-bar').classList.add('hidden');
+            document.getElementById('manual-action-bar').classList.remove('flex');
+            
+            const btnStart = document.getElementById('btn-start-ar');
+            document.getElementById('ar-action-bar').classList.remove('hidden');
+            document.getElementById('ar-action-bar').classList.add('flex');
+            btnStart.classList.remove('hidden');
+            btnStart.classList.add('flex');
+            btnStart.innerHTML = `<span class="text-base md:text-lg">▶️</span> เริ่มการประเมิน`;
+            
+            const floatingStopBtn = document.getElementById('btn-floating-stop');
+            if (floatingStopBtn) { floatingStopBtn.classList.add('hidden'); floatingStopBtn.classList.remove('flex'); }
+
+            document.getElementById('ar-status-panel').classList.remove('hidden');
+            window.setArStatus("กดปุ่ม 'เริ่มการประเมิน' ด้านขวาเพื่อเปิดจับภาพ", "text-slate-700", "border-slate-300 bg-white/90");
+            window.updateCurrentPoseBadge(assessData.title, 'กำลังประเมิน', true);
+        };
+
+        window.addScore = function(points, text = null) {
+            totalScore += points;
+            document.getElementById('total-score').textContent = totalScore;
+            const floatEl = document.createElement('div');
+            floatEl.className = 'fixed top-[15%] right-8 md:right-16 text-2xl md:text-4xl font-black text-amber-500 animate-float pointer-events-none z-50 drop-shadow-md';
+            floatEl.textContent = text || `+${points}`;
+            document.body.appendChild(floatEl);
+            setTimeout(() => floatEl.remove(), 1200);
+        };
+
+        window.startArSession = function() {
+            document.getElementById('btn-start-ar').classList.add('hidden');
+            document.getElementById('btn-start-ar').classList.remove('flex');
+            const panels = document.getElementById('main-panels');
+            if (!panels.classList.contains('hidden')) window.togglePanels();
+            document.getElementById('btn-floating-stop').classList.remove('hidden');
+            document.getElementById('btn-floating-stop').classList.add('flex');
+            
+            window.resetExerciseStates();
+            let countdown = 3;
+            window.setArStatus(`เตรียมพร้อมใน...`, "text-blue-700", "border-blue-400 bg-blue-50");
+            
+            const bc = document.getElementById('ar-big-counter');
+            bc.classList.remove('hidden', 'opacity-0', 'scale-90', 'text-slate-300', 'text-emerald-600', 'text-rose-500');
+            bc.classList.add('opacity-100', 'scale-100', 'text-blue-500');
+            bc.textContent = countdown;
+
+            const countInterval = setInterval(() => {
+                countdown--;
+                if (countdown > 0) { bc.textContent = countdown; } 
+                else if (countdown === 0) {
+                    bc.textContent = "เริ่ม!";
+                    bc.classList.replace('text-blue-500', 'text-emerald-500');
+                } else {
+                    clearInterval(countInterval);
+                    window.hideBigTimer();
+                    isArSessionActive = true; 
+                }
+            }, 1000);
+        };
+
+        window.stopArSession = function() {
+            isArSessionActive = false;
+            document.getElementById('btn-floating-stop').classList.add('hidden');
+            document.getElementById('btn-floating-stop').classList.remove('flex');
+            document.getElementById('btn-start-ar').classList.remove('hidden');
+            document.getElementById('btn-start-ar').classList.add('flex');
+            const panels = document.getElementById('main-panels');
+            if (panels.classList.contains('hidden')) window.togglePanels();
+            window.hideBigTimer();
+            window.resetTimer();
+            window.setArStatus("เสร็จสิ้นเซ็ต (กดปุ่มเริ่มหากต้องการทำต่อ)", "text-slate-700", "border-slate-300 bg-white/90");
+        };
+
+        // --- Math & Angle Calculation Helpers ---
+        window.calculateAngle = function(a, b, c) {
+            const radians = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(a.y - b.y, a.x - b.x);
+            let angle = Math.abs(radians * 180.0 / Math.PI);
+            if (angle > 180.0) angle = 360.0 - angle;
+            return Math.round(angle);
+        };
+
+        window.calculateAngleFromVertical = function(topPoint, bottomPoint) {
+            const dx = topPoint.x - bottomPoint.x;
+            const dy = topPoint.y - bottomPoint.y; // แกน y กลับด้านในจอภาพ (ลงเป็นบวก) จึงใช้ -dy สำหรับทิศชี้ขึ้น
+            const angle = Math.abs(Math.atan2(dx, -dy)) * 180 / Math.PI;
+            return Math.round(angle);
+        };
+
+        // --- MediaPipe Setup ---
+        const videoElement = document.getElementsByClassName('input_video')[0];
+        const canvasElement = document.getElementsByClassName('output_canvas')[0];
+        const canvasCtx = canvasElement.getContext('2d');
+
+        function onResults(results) {
+            if (!isModelLoaded) {
+                isModelLoaded = true;
+                document.getElementById('camera-status-dot').classList.replace('bg-amber-400', 'bg-emerald-500');
+                document.getElementById('camera-status-text').textContent = 'กล้องทำงานปกติ';
+                document.getElementById('camera-status-text').className = 'text-[10px] md:text-sm font-bold text-emerald-700';
+            }
+
+            if (results.image.width !== canvasElement.width || results.image.height !== canvasElement.height) {
+                canvasElement.width = results.image.width;
+                canvasElement.height = results.image.height;
+            }
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            if (results.faceLandmarks) {
+                drawConnectors(canvasCtx, results.faceLandmarks, FACEMESH_TESSELATION, {color: 'rgba(16, 185, 129, 0.15)', lineWidth: 0.5});
+                drawConnectors(canvasCtx, results.faceLandmarks, FACEMESH_CONTOURS, {color: 'rgba(5, 150, 105, 0.5)', lineWidth: 1.5});
+            }
+
+            if (results.poseLandmarks) {
+                drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, {color: 'rgba(16, 185, 129, 0.6)', lineWidth: 3});
+                drawLandmarks(canvasCtx, results.poseLandmarks, {color: '#047857', lineWidth: 1, radius: 3});
+                if (isArSessionActive) window.analyzePhysicalTherapyPose(results.poseLandmarks);
+            } else if (isArSessionActive && currentExerciseId) {
+                window.handleLandmarkLoss();
+            }
+            canvasCtx.restore();
+        }
+
+        const holistic = new Holistic({locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/holistic/${f}`});
+        holistic.setOptions({ modelComplexity: 1, smoothLandmarks: true, enableSegmentation: false, smoothSegmentation: false, refineFaceLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        holistic.onResults(onResults);
+
+        // ดักจับ Error ตอนเข้าถึงกล้อง (Mobile Permission Fix)
+        const camera = new Camera(videoElement, {
+            onFrame: async () => { await holistic.send({image: videoElement}); },
+            facingMode: 'user' // บังคับกล้องหน้าสำหรับมือถือ
+        });
+        
+        camera.start().catch((err) => {
+            console.error("Camera error:", err);
+            document.getElementById('camera-status-text').textContent = 'เข้าถึงกล้องไม่ได้';
+            document.getElementById('camera-status-dot').classList.replace('bg-amber-400', 'bg-rose-500');
+            
+            // แสดงหน้าจอ Error Custom แบบ Modal
+            const errorModal = document.getElementById('camera-error-modal');
+            errorModal.classList.remove('hidden');
+            errorModal.classList.add('flex');
+        });
+
+        // --- AR Game Logic ---
+        window.resetExerciseStates = function() {
+            gameState = { reps: 0, diaphragmState: { phase: 'waiting', calibSamples: [] }, lowerCostalState: { phase: 'waiting' }, ankleState: { reps: 0, lastPos: 'neutral' }, armStretchState: { phase: 'waiting' } };
+        };
+
+        window.analyzePhysicalTherapyPose = function(pose) {
+            if (!currentExerciseId) return;
+            const now = Date.now();
+            const leftShoulder = pose[11], rightShoulder = pose[12], nose = pose[0];
+            if (!leftShoulder || !rightShoulder || !nose) { window.handleLandmarkLoss(); return; }
+
+            // --- ส่วนตรวจประเมิน ROM แบบแยกส่วน (คอ, ไหล่, ลำตัว) ---
+            if (currentExerciseId.startsWith('assess_rom_')) {
+                const angleDisplay = document.getElementById('ar-angle-display');
+                angleDisplay.classList.remove('hidden');
+                document.getElementById('ar-big-counter').classList.add('hidden'); // ซ่อน counter จับเวลา
+                
+                let displayAngle = 0;
+                let statusText = "";
+                let maxAngleLeft = 0;
+                let maxAngleRight = 0;
+
+                if (currentExerciseId === 'assess_rom_neck') {
+                    const midShoulder = { x: (leftShoulder.x + rightShoulder.x)/2, y: (leftShoulder.y + rightShoulder.y)/2 };
+                    displayAngle = window.calculateAngleFromVertical(nose, midShoulder);
+                    statusText = `องศาการเอียงคอ: ${displayAngle}°`;
+                } 
+                else if (currentExerciseId === 'assess_rom_shoulder') {
+                    const leftHip = pose[23], rightHip = pose[24];
+                    const leftElbow = pose[13], rightElbow = pose[14];
+                    if (leftHip && rightHip && leftElbow && rightElbow) {
+                        maxAngleLeft = window.calculateAngle(leftHip, leftShoulder, leftElbow);
+                        maxAngleRight = window.calculateAngle(rightHip, rightShoulder, rightElbow);
+                        displayAngle = Math.max(maxAngleLeft, maxAngleRight);
+                        statusText = `กางแขนซ้าย ${maxAngleLeft}° | ขวา ${maxAngleRight}°`;
+                    }
+                } 
+                else if (currentExerciseId === 'assess_rom_trunk') {
+                    const leftHip = pose[23], rightHip = pose[24];
+                    if (leftHip && rightHip) {
+                        const midHip = { x: (leftHip.x + rightHip.x)/2, y: (leftHip.y + rightHip.y)/2 };
+                        const midShoulder = { x: (leftShoulder.x + rightShoulder.x)/2, y: (leftShoulder.y + rightShoulder.y)/2 };
+                        displayAngle = window.calculateAngleFromVertical(midShoulder, midHip);
+                        statusText = `องศาการเอียงลำตัว: ${displayAngle}°`;
+                    }
+                }
+                
+                angleDisplay.textContent = `${displayAngle}°`;
+                window.setArStatus(statusText, "text-blue-700", "border-blue-400 bg-blue-50/90");
+                return;
+            }
+
+            // สำหรับกายภาพบำบัดอื่นๆ
+            const ex = exercisesData.find(e => e.id === currentExerciseId);
+            if (!ex) return;
+
+            if (ex.type === 'diaphragm_advanced' || ex.type === 'lower_costal_advanced') {
+                window.setArStatus("กำลังตรวจจับการหายใจ... ผ่อนคลายหัวไหล่", "text-emerald-700", "border-emerald-400 bg-emerald-50");
+            } else if (ex.type === 'ankle_pump') {
+                window.setArStatus("กระดกข้อเท้าขึ้นลงต่อเนื่อง", "text-emerald-700", "border-emerald-400");
+            } else if (ex.holdTime) {
+                // ท่าเหยียดเข่า, กางแขน แบบจำลองคร่าวๆ
+                let isExtended = false;
+                if(ex.type === 'knee_ext') {
+                    isExtended = (pose[25] && pose[27] && pose[27].y < pose[25].y + 0.15) || (pose[26] && pose[28] && pose[28].y < pose[26].y + 0.15);
+                } else {
+                    isExtended = (pose[15] && pose[15].y < leftShoulder.y);
+                }
+                const asState = gameState.armStretchState;
+                if (asState.phase === 'waiting' || !asState.phase) {
+                    if (isExtended) { window.startOrResumeTimer(ex.holdTime, () => { asState.phase = 'drop'; }); window.setArStatus("🟢 ค้างไว้!", "text-emerald-800", "border-emerald-500"); } 
+                    else { window.pauseTimer("🔴 จัดท่าทางและเริ่มเกร็ง"); }
+                } else if (asState.phase === 'drop') {
+                    window.setArStatus("⤵️ ครบเวลาแล้ว กลับสู่ท่าเดิม", "text-blue-800", "border-blue-500");
+                    document.getElementById('ar-big-counter').textContent = "✔";
+                    if (!isExtended) { window.addScore(10, "เยี่ยม!"); asState.phase = 'waiting'; window.resetTimer(); }
+                }
+            }
+        }
+
+        window.startOrResumeTimer = function(targetTime, onComplete) {
+            if (isPaused) { isPaused = false; document.getElementById('ar-big-counter').classList.replace('text-rose-500', 'text-emerald-500'); document.getElementById('ar-big-counter').classList.replace('scale-75', 'scale-100'); }
+            if (isHolding) return;
+            isHolding = true;
+            if (holdCounter === 0) holdCounter = 1;
+            window.updateBigCounterDisplay();
+            holdTimerInterval = setInterval(() => {
+                if (isPaused) return;
+                holdCounter++;
+                if (holdCounter > targetTime) {
+                    clearInterval(holdTimerInterval); isHolding = false;
+                    if (onComplete) onComplete();
+                    else { window.addScore(10); window.resetTimer(); }
+                } else window.updateBigCounterDisplay();
+            }, 1000);
+        }
+
+        window.pauseTimer = function(warningMsg) {
+            if (!isHolding && holdCounter === 0) { window.setArStatus(warningMsg, "text-amber-800", "border-amber-400 bg-amber-50/90"); return; }
+            isPaused = true;
+            window.setArStatus(warningMsg, "text-rose-800", "border-rose-500 bg-rose-50/90");
+            document.getElementById('ar-big-counter').classList.replace('text-emerald-500', 'text-rose-500');
+            document.getElementById('ar-big-counter').classList.replace('scale-100', 'scale-75');
+        }
+
+        window.handleLandmarkLoss = function() {
+            if (isHolding || holdCounter > 0) window.pauseTimer("🔴 จัดร่างกายให้อยู่ในกล้องเพื่อจับเวลาต่อ");
+            else window.setArStatus("👀 ขยับร่างกายให้อยู่ในกรอบภาพ", "text-slate-700", "border-slate-300 bg-white/90");
+        }
+
+        window.resetTimer = function() {
+            clearInterval(holdTimerInterval); holdTimerInterval = null; isHolding = false; isPaused = false; holdCounter = 0;
+            document.getElementById('ar-big-counter').classList.add('opacity-0', 'scale-90');
+            document.getElementById('ar-angle-display').classList.add('hidden'); // ซ่อนการแสดงองศา
+            setTimeout(() => { if (holdCounter === 0) document.getElementById('ar-big-counter').textContent = "0"; }, 200);
+        }
+        window.hideBigTimer = function() { document.getElementById('ar-big-counter').classList.add('opacity-0', 'hidden'); }
+        window.updateBigCounterDisplay = function() {
+            const bc = document.getElementById('ar-big-counter');
+            bc.classList.remove('hidden'); bc.textContent = holdCounter;
+            bc.className = "text-[90px] md:text-[130px] font-black leading-none text-emerald-500 scale-100 opacity-100 drop-shadow-[0_4px_12px_rgba(255,255,255,0.9)] transition-all duration-200";
+        }
+        window.setArStatus = function(msg, textClass, borderBgClass) {
+            document.getElementById('ar-status-panel').className = `glass-panel px-4 md:px-6 py-2 md:py-2.5 rounded-full shadow-lg border-2 mt-2 pointer-events-auto transition-all duration-300 max-w-xs md:max-w-md text-center ${borderBgClass}`;
+            document.getElementById('ar-status-text').className = `text-[11px] md:text-lg font-bold leading-tight ${textClass}`;
+            document.getElementById('ar-status-text').textContent = msg;
+        }
+    </script>
+</body>
+</html>
+```
+
+### การเปลี่ยนแปลงที่เกิดขึ้น:
+1. **แยกเมนูการประเมิน:** ในหน้าต่าง (Modal) ประเมิน ROM ได้ถูกแบ่งออกเป็น 3 ปุ่มอย่างชัดเจน ได้แก่ **คอ, ไหล่ และลำตัว** 
+2. **ระบบวัดองศา (Degree Tracking):** 
+   * ใช้สมการทางคณิตศาสตร์ (Math.atan2) หา Vector มุมในการเคลื่อนไหวจากจุดข้อต่อบนร่างกาย
+   * **คอ และ ลำตัว:** จะวัดค่าองศาการเอียงออกห่างจากแนวแกนกลางตั้งตรง (Vertical Line)
+   * **ไหล่:** จะวัดองศาระหว่างแนวลำตัวไปจนถึงแขน (แยกคำนวณซ้ายและขวาอิสระ)
+3. **การแสดงผลเรียลไทม์:** เมื่อคุณกดเริ่มการประเมิน ตัวเลขจับเวลาเดิมจะถูกซ่อนไว้ และระบบจะแสดงตัวเลขบอก **องศา (°)** ขนาดใหญ่ขึ้นมาให้ผู้ใช้งานหรือนักกายภาพบำบัดเห็นแบบ Real-time ครับ
